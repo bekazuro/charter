@@ -3,7 +3,7 @@
 import type { Answer, DoorClient } from '../fund/door-client.js';
 import { FETCH_IMAGE, PYTHON_IMAGE, isHomeImage } from '../jobs.js';
 import type { JobSpec, Lease, Micro } from '../types.js';
-import { HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from './host-api.js';
+import { HostError, asOutputPart, type HostApi, type OpenResult, type OutputPart, type TickResult } from './host-api.js';
 import type { LeaseOffer } from './run-lease.js';
 
 /** The most output parts the door serves of one lease: the host accepts outputs up to 8 MiB in 48 KiB parts, so 171. */
@@ -80,7 +80,9 @@ export function doorHostApi(c: DoorClient, offerId?: string, referral?: string):
 
   const part = async (leaseId: string, n: number): Promise<OutputPart> => {
     if (n >= MAX_OUTPUT_PARTS) throw new HostError(404, 'not_found');
-    return (await read(`${leasePath(leaseId)}/output/${n}`)) as OutputPart;
+    const p = asOutputPart(await read(`${leasePath(leaseId)}/output/${n}`), n, MAX_OUTPUT_PARTS);
+    if (!p) throw new HostError(502, 'bad_host_answer');
+    return p;
   };
 
   return {
