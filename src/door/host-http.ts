@@ -10,7 +10,7 @@ import type { LocalAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { signDoorRequest } from '../door-auth.js';
 import { DeadlinePassedError, MIN_SEND_MS, SendTimeoutError } from '../errors.js';
-import { HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from '../tenant/host-api.js';
+import { HostError, asOutputPart, type HostApi, type OpenResult, type OutputPart, type TickResult } from '../tenant/host-api.js';
 import type { JobSpec, Lease, Micro, Offer } from '../types.js';
 import { BASE_USDC } from '../x402/seller.js';
 import type { DoorChannel } from './channel-chain.js';
@@ -695,7 +695,9 @@ export function httpHostApi(
   const part = async (leaseId: string, n: number): Promise<OutputPart> => {
     // Past MAX_OUTPUT_PARTS a lease's output is not read: no host makes the door fetch without end.
     if (n >= MAX_OUTPUT_PARTS) throw new HostError(404, 'not_found');
-    return (await call('GET', `/v1/leases/${leaseId}/output/${n}`)) as OutputPart;
+    const p = asOutputPart(await call('GET', `/v1/leases/${leaseId}/output/${n}`), n, MAX_OUTPUT_PARTS);
+    if (!p) throw new HostError(502, 'bad_host_answer');
+    return p;
   };
 
   return {
