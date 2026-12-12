@@ -122,11 +122,12 @@ async function setup(tickGate: Gate = stubGate(() => PRICE), output?: Buffer) {
       key: KEY, channelDir, depositFor: o.depositFor ?? (() => 500_000n), atRisk: o.atRisk ?? (() => 0n),
       ...(o.onDeposit ? { onDeposit: o.onDeposit } : {}), ...(o.onDepositLapsed ? { onDepositLapsed: o.onDepositLapsed } : {}), ...(o.readContract ? { readContract: o.readContract } : {}), ...(o.now ? { now: o.now } : {}),
     });
-  const apiFor = (o: { depositFor?: DepositFor; timeoutMs?: number; depositTimeoutMs?: number; payer?: DoorPayer } = {}) =>
+  const apiFor = (o: { depositFor?: DepositFor; timeoutMs?: number; depositTimeoutMs?: number; payer?: DoorPayer; fetch?: typeof fetch } = {}) =>
     httpHostApi(offer, {
       payer: o.payer ?? payerFor(o.depositFor ? { depositFor: o.depositFor } : {}),
       queue: new HostQueue(), now: () => T0, ...(o.timeoutMs === undefined ? {} : { timeoutMs: o.timeoutMs }),
       ...(o.depositTimeoutMs === undefined ? {} : { depositTimeoutMs: o.depositTimeoutMs }),
+      ...(o.fetch === undefined ? {} : { fetch: o.fetch }),
     });
   const done = () => {
     server.closeAllConnections();
@@ -750,6 +751,46 @@ test('output reads stop at MAX_OUTPUT_PARTS', async () => {
   try {
     const api = t.apiFor();
     await assert.rejects(api.outputPart('a'.repeat(32), MAX_OUTPUT_PARTS), (e: unknown) => e instanceof HostError && e.status === 404);
+  } finally {
+    t.done();
+  }
+});
+
+/** A fetch that answers every output read with `body`, whatever the host would say. */
+const stubOutput = (body: unknown): typeof fetch =>
+  (async (input: RequestInfo | URL) => {
+    if (!String(input).includes('/output/')) throw new Error(`unexpected fetch ${String(input)}`);
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+
+test('outputPart refuses a malformed part answer from the host', async () => {
+  const t = await setup();
+  try {
+    const leaseId = 'e'.repeat(32);
+    const good = { part: 0, parts: 1, data: Buffer.from('hello').toString('base64') };
+    const bad: unknown[] = [
+      { part: 0, parts: 0, data: good.data },
+      { part: 0, parts: -1, data: good.data },
+      { part: 1, parts: 2, data: good.data },
+      { part: 0, parts: 1, data: 123 },
+      { part: 0, parts: 1 },
+      { part: 0, parts: 1, data: '!!!not-base64!!!' },
+      'ok',
+      null,
+    ];
+    for (const body of bad) {
+      const api = t.apiFor({ fetch: stubOutput(body) });
+      await assert.rejects(
+        api.outputPart(leaseId, 0),
+        (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'bad_host_answer',
+      );
+      await assert.rejects(
+        api.output(leaseId),
+        (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'bad_host_answer',
+      );
+    }
+    const api = t.apiFor({ fetch: stubOutput(good) });
+    assert.equal((await api.output(leaseId)).toString(), 'hello');
   } finally {
     t.done();
   }
