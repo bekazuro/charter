@@ -198,3 +198,45 @@ test('a home opened but not read back is named by lease id, so it can still be r
     );
   }
 });
+
+test('outputPart refuses a malformed part answer instead of trusting it as bytes', async () => {
+  const LEASE = 'd'.repeat(32);
+  const good = { part: 0, parts: 1, data: Buffer.from('hello').toString('base64') };
+  const bad: unknown[] = [
+    { part: 0, parts: 0, data: good.data },
+    { part: 0, parts: -1, data: good.data },
+    { part: 1, parts: 2, data: good.data },
+    { part: 0, parts: 1, data: 123 },
+    { part: 0, parts: 1 },
+    { part: 0, parts: 1, data: '!!!not-base64!!!' },
+    { part: 0, parts: 1, data: 'a'.repeat(65537) },
+    'ok',
+    null,
+  ];
+  for (const body of bad) {
+    const c = { get: async () => ({ status: 200, body }) } as unknown as DoorClient;
+    const api = doorHostApi(c, OFFER_ID);
+    await assert.rejects(
+      api.outputPart(LEASE, 0),
+      (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'bad_host_answer',
+    );
+    await assert.rejects(
+      api.output(LEASE),
+      (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'bad_host_answer',
+    );
+  }
+  const twoPart = {
+    get: async (p: string) => ({
+      status: 200,
+      body: p.endsWith('/output/0')
+        ? { part: 0, parts: 2, data: Buffer.from('hel').toString('base64') }
+        : { part: 1, parts: 0, data: Buffer.from('lo').toString('base64') },
+    }),
+  } as unknown as DoorClient;
+  await assert.rejects(
+    doorHostApi(twoPart, OFFER_ID).output(LEASE),
+    (e: unknown) => e instanceof HostError && e.status === 502 && e.error === 'bad_host_answer',
+  );
+  const c = { get: async () => ({ status: 200, body: good }) } as unknown as DoorClient;
+  assert.equal((await doorHostApi(c, OFFER_ID).output(LEASE)).toString(), 'hello');
+});
