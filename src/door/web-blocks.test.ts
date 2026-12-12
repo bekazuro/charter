@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { enforceWeb, WEB_BLOCKS_FILE, WebBlocks, webCommand, type WebLease } from './web-blocks.js';
@@ -113,4 +113,41 @@ test('enforceWeb: a lease its host says is over (409) is done with: not sent aga
   await pass();
   assert.deepEqual(calls, ['dead', 'l1'], 'each asked once');
   assert.deepEqual(logs, ['web off for lease l1 (home 0123456789abcdef)'], 'only the live lease is reported');
+});
+
+test('a corrupt web-blocks file is quarantined and the store refuses to start empty', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'webblocks-'));
+  const file = join(dir, WEB_BLOCKS_FILE);
+  writeFileSync(file, '{not json');
+  const blocks = new WebBlocks(file);
+  assert.throws(() => blocks.all(), /is corrupt/);
+  assert.throws(() => blocks.blocked(A), /is corrupt/);
+  const names = readdirSync(dir);
+  assert.equal(names.length, 2);
+  assert.ok(names.includes(WEB_BLOCKS_FILE));
+  const aside = names.find((n) => /^web-blocks\.json\.corrupt-\d+$/.test(n))!;
+  assert.equal(readFileSync(join(dir, aside), 'utf8'), '{not json');
+});
+
+test('a quarantined web-blocks file still refuses after a restart', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'webblocks-'));
+  const file = join(dir, WEB_BLOCKS_FILE);
+  writeFileSync(file, '{not json');
+  assert.throws(() => new WebBlocks(file).all(), /is corrupt/);
+  assert.throws(() => new WebBlocks(file).all(), /is corrupt/);
+  const names = readdirSync(dir);
+  assert.ok(names.includes(WEB_BLOCKS_FILE));
+  assert.ok(names.some((n) => /^web-blocks\.json\.corrupt-\d+$/.test(n)));
+});
+
+test('a web-blocks file that is not a list of blocks is quarantined the same way', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'webblocks-'));
+  const file = join(dir, WEB_BLOCKS_FILE);
+  writeFileSync(file, '{"homeId": "0123456789abcdef"}');
+  const blocks = new WebBlocks(file);
+  assert.throws(() => blocks.all(), /is corrupt/);
+  const names = readdirSync(dir);
+  assert.equal(names.length, 2);
+  assert.ok(names.includes(WEB_BLOCKS_FILE));
+  assert.ok(names.some((n) => /^web-blocks\.json\.corrupt-\d+$/.test(n)));
 });
