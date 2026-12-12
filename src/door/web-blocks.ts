@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 export const WEB_BLOCKS_FILE = 'web-blocks.json';
@@ -19,11 +19,14 @@ export interface WebBlock {
  */
 export class WebBlocks {
   private mem = new Map<string, WebBlock>();
+  /** Set once a corrupt file was quarantined: the store never silently starts empty. */
+  private corrupt?: string;
 
   constructor(private readonly file?: string) {}
 
   private load(): Map<string, WebBlock> {
     if (!this.file) return this.mem;
+    if (this.corrupt) throw new Error(this.corrupt);
     let raw: string;
     try {
       raw = readFileSync(this.file, 'utf8');
@@ -31,7 +34,43 @@ export class WebBlocks {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Map();
       throw e;
     }
-    return new Map((JSON.parse(raw) as WebBlock[]).map((b) => [b.homeId, b]));
+    let list: unknown;
+    try {
+      list = JSON.parse(raw);
+    } catch (e) {
+      throw this.quarantine(`is not JSON (${(e as Error).message})`);
+    }
+    if (
+      !Array.isArray(list) ||
+      !list.every(
+        (b) => typeof b === 'object' && b !== null && typeof (b as { homeId?: unknown }).homeId === 'string' && typeof (b as { blocked?: unknown }).blocked === 'boolean',
+      )
+    ) {
+      throw this.quarantine('does not hold a list of web blocks with string ids');
+    }
+    return new Map((list as WebBlock[]).map((b) => [b.homeId, b]));
+  }
+
+  /**
+   * Copies the corrupt file aside and reports it, leaving the corrupt file in place so
+   * a restart re-detects it and refuses again, instead of seeing a missing file and
+   * silently starting with no web block. Starting empty would be worse than refusing:
+   * a home the operator took down would get its web address back.
+   */
+  private quarantine(detail: string): Error {
+    const file = this.file!;
+    const aside = `${file}.corrupt-${Date.now()}`;
+    let copied = false;
+    try {
+      copyFileSync(file, aside);
+      copied = true;
+    } catch {
+      // the file stays where it is; the error below still names it
+    }
+    this.corrupt = copied
+      ? `web-blocks file ${file} is corrupt (${detail}); a copy is saved at ${aside} - restore a good copy at ${file}, or delete ${file} (which lifts every web block), before the door opens a home`
+      : `web-blocks file ${file} is corrupt (${detail}); it could not be copied aside - restore a good copy at ${file}, or delete ${file} (which lifts every web block), before the door opens a home`;
+    return new Error(this.corrupt);
   }
 
   blocked(homeId: string): boolean {
