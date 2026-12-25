@@ -332,6 +332,10 @@ test('a defaulted home image refuses to re-image a paid home; naming another ima
     assert.equal(opened.at(-1)!.image, 'charter-home');
     // Once the holder is dropped, a named offer elsewhere opens a fresh home: the dead lease's image
     // does not refuse it, even with the image omitted.
+    // The named rent above left this home with a lease paid into the future, and the rent route
+    // answers 409 home_in_use for a home that is still running before it ever looks at the
+    // dropped holder: let that paid time lapse first, as the re-pin test does.
+    d.clock.t += 3_600_000;
     registry.probeResult(OFFER.hostId, false, d.clock.t);
     registry.probeResult(OFFER.hostId, false, d.clock.t + 1);
     registry.probeResult(OFFER.hostId, false, d.clock.t + 2);
