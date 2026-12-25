@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { HostError, type HostApi, type OpenResult, type OutputPart } from '../tenant/host-api.js';
-import { JOB_IMAGES, homeIdOf, isHomeImage, jobFromBody } from '../jobs.js';
+import { JOB_IMAGES, homeIdOf, homeImageExplicit, isHomeImage, jobFromBody } from '../jobs.js';
 import { ALLOWED_MOVES as ALLOWANCE_MOVES, KEEP_HOME_FROM_HOURS, BadMove as AllowanceBadMove, LIVE_STATES as ALLOWANCE_LIVE, billerView, personMessage, ownerView as allowanceOwnerView, pageView as allowancePageView, validatePermission, validateRequest as validateAllowanceRequest, type AllowanceState, type AllowanceStore, type EndReason } from './allowances.js';
 import { mountMcp } from './mcp.js';
 import { ALLOWED_MOVES, BadMove, ownerView, publicView, readFundPublic, validatePitch, type Grant, type GrantState, type GrantStore } from './grants.js';
@@ -352,19 +352,22 @@ export function doorApp(deps: DoorDeps): express.Express {
    * offer opens a fresh home on purpose (its first paid tick pins the home there); without one, 'home_host_gone'.
    * Also 'home_host_gone' when a listed holder lists nothing open. Undefined for a home no host holds yet, or a
    * job that is not a home.
+   * 'image_mismatch' when the body omitted the image (so it defaulted to charter-home) and the home's newest
+   * paid lease on the holder recorded another image: opening would boot the same disk plain by accident.
+   * Naming an image is a deliberate change and is never refused here; a dropped holder is answered first,
+   * so a fresh home elsewhere is not refused over a dead lease's image.
    */
-  const pinnedOffer = (open: Offer[], job: JobSpec | null, named?: Offer): Offer | 'home_host_gone' | 'image_not_offered' | 'image_mismatch' | undefined => {
+  const pinnedOffer = (open: Offer[], job: JobSpec | null, named?: Offer, imageExplicit = false): Offer | 'home_host_gone' | 'image_not_offered' | 'image_mismatch' | undefined => {
     const homeId = homeOf(job);
     const hostId = homeId === undefined ? undefined : registry.homeHost(homeId);
     if (!job || hostId === undefined) return undefined;
-    // A home's disk boots under the image its newest paid lease recorded: opening it under another image
-    // would boot the same disk plain (see #456, which guards the allowances link the same way). A home
-    // with no paid lease yet, or a legacy lease with no recorded image, keeps taking the body's image.
-    const own = ledger.all().filter((l) => l.homeId === homeId && l.ticksPaidByRenter > 0 && l.offerId.startsWith(`${hostId}:`)).sort((a, b) => b.createdAt - a.createdAt)[0];
-    if (own !== undefined && own.image !== undefined && own.image !== job.image) return 'image_mismatch';
-    if (named?.hostId === hostId) return named;
     const holder = registry.get(hostId)?.state;
     if (holder === undefined || holder === 'dropped') return named ?? 'home_host_gone';
+    if (!imageExplicit) {
+      const own = ledger.all().filter((l) => l.homeId === homeId && l.ticksPaidByRenter > 0 && l.offerId.startsWith(`${hostId}:`)).sort((a, b) => b.createdAt - a.createdAt)[0];
+      if (own !== undefined && own.image !== undefined && own.image !== job.image) return 'image_mismatch';
+    }
+    if (named?.hostId === hostId) return named;
     if (holder !== 'listed') return 'home_host_gone';
     const its = open.filter((o) => o.hostId === hostId);
     if (its.length === 0) return 'home_host_gone';
@@ -389,7 +392,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       if (!named) return 'not_found';
       if (job && !named.images.includes(job.image)) return 'image_not_offered';
     }
-    const pinned = pinnedOffer(open, job, named);
+    const pinned = pinnedOffer(open, job, named, homeImageExplicit(b.home));
     if (typeof pinned === 'string') return pinned;
     if (pinned) return { offer: pinned, job };
     if (named) return { offer: named, job };
@@ -868,7 +871,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     let offer = findOfferExact(list.filter((o) => trusted(o) && listed(o.hostId)), offerId);
     if (!offer || offer.expiresAt <= now()) return void res.status(404).json({ error: 'not_found' });
     if (!offer.images.includes(job.image)) return void res.status(400).json({ error: 'image_not_offered' });
-    const pinned = pinnedOffer(rentable(list), job, offer);
+    const pinned = pinnedOffer(rentable(list), job, offer, homeImageExplicit(body.home));
     if (pinned === 'home_host_gone') return void res.status(409).json({ error: pinned });
     if (pinned === 'image_not_offered') return void res.status(400).json({ error: pinned });
     if (pinned === 'image_mismatch') return void res.status(400).json({ error: pinned });
